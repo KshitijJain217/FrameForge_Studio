@@ -1,0 +1,12 @@
+.venv/
+.idea/
+__pycache__/
+.pytest_cache/
+build/
+dist/
+*.log
+*.zip
+benchmarks/results*.json
+benchmark-work-*/
+.test-work-*/
+bin/*.exe
