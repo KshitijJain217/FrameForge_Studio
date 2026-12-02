@@ -1,5 +1,9 @@
 # Development checkpoint
 
+## Current README and archive
+
+- Archived the previous guide as `README_1.0.md` and published a current guide for launching, exporting, building and verifying FrameForge Studio. The archive filename does not change the application version.
+
 ## Recursive ordering and Windows packaging
 
 - Recursive discovery now preserves the folder tree and has background progress and cancellation. The Folders tab operates on existing queue and timeline references.

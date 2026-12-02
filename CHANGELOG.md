@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Published a current Windows quick start, feature summary, build guide and verification overview. Archived the previous guide as `README_1.0.md`.
 - Import nested folders in natural depth-first order, keep identical filenames in their own branches and cancel a scan without changing the queue.
 - Added the Folders tab for branch selection, scoped sorting, reordering, renaming, enabling, disabling and removal.
 - Built a standalone Windows package with optional local FFmpeg and FFprobe bundling for offline use.

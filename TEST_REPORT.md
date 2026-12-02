@@ -1,5 +1,9 @@
 # Test and benchmark report
 
+## README update verification
+
+The archived README matched the original SHA-256 hash. Local links in both guides resolved and `git diff --check` passed. The system Python regression run on December 2, 2026 reported **83 passed, 1 skipped** in 26.01 seconds. The desktop test was skipped because CustomTkinter was unavailable in that interpreter. The project virtual environment did not have pytest. The earlier packaged release results remain below.
+
 ## Recursive hierarchy and standalone Windows verification
 
 The pre-change workspace passed 71 tests. The completed workspace passed **84 tests with zero skips** in 35.14 seconds. Before the update, the scanner could reach deep directories when **Include subfolders** was enabled and imported each populated directory as a separate flat segment. This update preserves the ancestors, defaults recursive scanning on, and adds cancellable background progress.
