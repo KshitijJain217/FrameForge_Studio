@@ -50,6 +50,7 @@ class Config:
         self.theme = "Dark"
         self.directory = ""
         self.ffmpeg = ""
+        self.recursive = True
         raw = {}
         try:
             raw = read_json(path)
@@ -57,6 +58,8 @@ class Config:
             pass
         except (OSError, ValueError) as error:
             logging.warning("Ignoring unreadable settings: %s", error)
+        if isinstance(raw.get("recursive"), bool):
+            self.recursive = raw["recursive"]
         for key in ("directory", "ffmpeg", "theme"):
             if isinstance(raw.get(key), str):
                 setattr(self, key, raw[key])
@@ -78,5 +81,6 @@ class Config:
         write_json(self.path, {
             "settings": asdict(self.settings), "theme": self.theme,
             "directory": self.directory, "ffmpeg": self.ffmpeg,
+            "recursive": self.recursive,
             "presets": {name: asdict(settings) for name, settings in self.presets.items()},
         })

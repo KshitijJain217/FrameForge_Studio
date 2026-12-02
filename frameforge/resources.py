@@ -1,6 +1,6 @@
 """Resource sampling and process priorities."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import os
 import shutil
 
@@ -11,6 +11,28 @@ except ImportError:
 
 
 MIB = 1024 * 1024
+
+
+def resource_profile(settings, usage, cpu_count=None):
+    from .model import AUTO_MODE
+
+    if settings.mode != AUTO_MODE:
+        return settings, ""
+    capacity = cpu_count or os.cpu_count() or 1
+    reasons = []
+    if usage.available is None or usage.available < 1536 * MIB:
+        reasons.append("limited or unknown available RAM")
+    if capacity < 4 or (usage.cpu is not None and usage.cpu >= 75):
+        reasons.append("limited CPU capacity")
+    if usage.disk < 1024 * MIB:
+        reasons.append("less than 1 GiB free at the destination")
+    mode = "Eco" if reasons else "Balanced"
+    effective = replace(settings, mode=mode)
+    reason = ", ".join(reasons) or "RAM, CPU and destination space are available"
+    priority = effective.priority if effective.priority != "Auto" else (
+        "Low" if mode == "Eco" else "Normal")
+    return effective, (f"Auto chose {mode}: {effective.encoding_threads} encoder / "
+                       f"{effective.filtering_threads} filter threads, {priority.lower()} priority. {reason}.")
 
 
 @dataclass(frozen=True)

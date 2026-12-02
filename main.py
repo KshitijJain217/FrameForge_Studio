@@ -11,6 +11,13 @@ import tempfile
 def main():
     from frameforge.config import app_directory
 
+    # Windowed PyInstaller builds have no standard streams. CustomTkinter writes
+    # a font fallback message to stderr during import.
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, "w", encoding="utf-8")
+    if sys.stdout is None:
+        sys.stdout = sys.stderr
+
     data = Path(os.environ.get("FRAMEFORGE_DATA_DIR", app_directory()))
     try:
         data.mkdir(parents=True, exist_ok=True)

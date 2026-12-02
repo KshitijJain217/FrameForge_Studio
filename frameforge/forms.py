@@ -6,11 +6,15 @@ from tkinter import colorchooser, filedialog
 
 import customtkinter as ctk
 
-from .model import ANIMATIONS, ASPECTS, CODECS, RESOLUTIONS, Settings
+from .model import (ANIMATIONS, ASPECTS, AUTO_MODE, CODECS, ENCODING_PRESETS, RESOLUTIONS, TIMING_FIELDS, Settings,
+                    encoding_controls)
 
 
 FPS_VALUES = ("0.5", "1", "5", "10", "15", "23.976", "24", "25", "29.97", "30",
               "50", "59.94", "60", "120")
+AVAILABILITY_FIELDS = {"format", "codec", "resolution", "timing", "bitrate", "hardware",
+                       "audio_remove", "aspect", "loop_mode", "audio", "narration",
+                       "audio_muted", "narration_muted"}
 
 
 PAGE_FIELDS = {
@@ -18,8 +22,7 @@ PAGE_FIELDS = {
         ("Container and encoding",),
         ("format", "Output format", tuple(CODECS)),
         ("codec", "Video or animation codec", tuple(CODECS["mp4"])),
-        ("preset", "Encoding preset", ("ultrafast", "superfast", "veryfast", "faster",
-                                      "fast", "medium", "slow", "slower", "veryslow")),
+        ("preset", "Encoding preset", ENCODING_PRESETS),
         ("crf", "Constant rate factor", "Lower values preserve more detail for CRF encoders."),
         ("bitrate", "Target bitrate (kbps)", "Leave empty to use the chosen quality controls."),
         ("quality", "Output quality (0–100)"),
@@ -43,10 +46,10 @@ PAGE_FIELDS = {
     "Timing": [
         ("timing", "Source timing", ("Image rate", "Frame delay", "Target duration")),
         ("image_rate", "Images per second", "fps"),
-        ("fps", "Encoded frames per second", "fps"),
+        ("fps", "Encoded FPS", "fps"),
         ("frame_delay", "Seconds per image"),
         ("total_duration", "Target duration (seconds)"),
-        ("speed", "Playback multiplier", "speed"),
+        ("speed", "Export speed multiplier", "speed"),
         ("repeat", "Sequence repetitions"),
         ("skip_stride", "Keep every Nth source image"),
         ("reverse", "Play sequence in reverse"),
@@ -77,20 +80,24 @@ PAGE_FIELDS = {
         ("position", "Vertical position", ("Top", "Middle", "Bottom")),
         ("alignment", "Horizontal alignment", ("Left", "Center", "Right")),
     ],
-    "Audio": [
-        ("audio", "Background audio", "audio"), ("audio_remove", "Export without audio"),
-        ("audio_volume", "Volume multiplier"), ("audio_start", "Trim start (seconds)"),
-        ("audio_end", "Trim end (seconds)"), ("audio_loop", "Loop the audio to fill the video"),
-        ("audio_fade_in", "Fade in (seconds)"), ("audio_fade_out", "Fade out (seconds)"),
-    ],
+    "Audio": [("audio_remove", "Export without audio")],
     "Resources": [
-        ("mode", "Resource mode", ("Eco", "Balanced", "Performance")),
+        ("mode", "Resource mode", ("Eco", "Balanced", "Performance", AUTO_MODE)),
         ("threads", "Encoder threads (blank for auto)"),
         ("filter_threads", "Filter threads (blank for auto)"),
         ("priority", "Encoder priority", ("Auto", "Low", "Normal", "Above normal")),
         ("hardware", "Try AMD hardware encoding with software fallback"),
     ],
 }
+
+for track, title in (("audio", "Background music"), ("narration", "Narration")):
+    PAGE_FIELDS["Audio"].extend([
+        (title,), (track, "Audio file", "audio"), (f"{track}_muted", "Mute track"),
+        (f"{track}_offset", "Timeline start (seconds)"), (f"{track}_volume", "Volume multiplier"),
+        (f"{track}_start", "Trim start (seconds)"), (f"{track}_end", "Trim end (seconds)"),
+        (f"{track}_loop", "Loop the trimmed clip"), (f"{track}_fade_in", "Fade in (seconds)"),
+        (f"{track}_fade_out", "Fade out (seconds)"),
+    ])
 
 
 class Tooltip:
@@ -126,7 +133,8 @@ class Form:
         self.tabs = ctk.CTkTabview(parent)
         self.tabs.pack(fill="both", expand=True)
         self.pages, self.next_rows = {}, {}
-        self.widgets = {}
+        self.widgets, self.browse, self.help = {}, {}, {}
+        self.field_states, self.notes = {}, {}
         self.changed = changed
         self.updating = True
         self.variables = {name: tk.BooleanVar(value=value) if isinstance(value, bool)
@@ -137,12 +145,16 @@ class Form:
             box.pack(fill="both", expand=True)
             box.grid_columnconfigure(1, weight=1, minsize=115)
             self.pages[page], self.next_rows[page] = box, 0
+            if page == "Audio":
+                self.add_note(page, "audio")
             for field in fields:
                 self.add_field(page, *field)
-        for variable in self.variables.values():
-            variable.trace_add("write", self.on_change)
-        self.updating = False
+                if field[0] in {"preset", "crf", "bitrate", "quality", "compression", "timing"}:
+                    self.add_note(page, field[0])
+        for key, variable in self.variables.items():
+            variable.trace_add("write", lambda *_, field=key: self.on_change(field))
         self.sync_codecs()
+        self.updating = False
         self.availability()
 
     def add_field(self, page, key, label=None, kind=None):
@@ -165,8 +177,6 @@ class Form:
             widget = ctk.CTkOptionMenu(box, variable=var, values=list(kind), width=115)
             if key == "codec":
                 self.codecs = widget
-            if key == "format":
-                widget.configure(command=lambda _: self.sync_codecs())
         elif kind in {"fps", "speed"}:
             choices = FPS_VALUES if kind == "fps" else ("0.25", "0.5", "1", "1.5", "2", "4")
             widget = ctk.CTkComboBox(box, variable=var, values=list(choices), width=115)
@@ -181,9 +191,10 @@ class Form:
             types = (("Audio", "*.mp3 *.wav *.aac *.m4a *.flac *.ogg *.opus *.wma"),)
             if kind == "font":
                 types = (("Fonts", "*.ttf *.otf"),)
-            ctk.CTkButton(box, width=38, text="…",
-                          command=lambda: self.pick_file(var, types)).grid(
-                row=row, column=2, padx=(5, 0))
+            button = ctk.CTkButton(box, width=52, text="Browse",
+                                   command=lambda: self.pick_file(var, types))
+            button.grid(row=row, column=2, padx=(5, 0))
+            self.browse[key] = button
         elif kind == "fps" and key == "fps":
             slider = ctk.CTkSlider(box, from_=1, to=120, number_of_steps=119,
                                   command=lambda value: var.set(str(round(value))))
@@ -193,7 +204,9 @@ class Form:
             def synchronize(*_):
                 try:
                     from .model import rate
-                    slider.set(float(rate(var.get())))
+                    value = max(1, round(float(rate(var.get()))))
+                    if slider.get() != value:
+                        slider.set(value)
                 except ValueError:
                     pass
 
@@ -205,6 +218,13 @@ class Form:
         elif key in {"width", "height"}:
             Tooltip(widget, "Used when the resolution is Custom.")
 
+    def add_note(self, page, key):
+        row = self.next_rows[page]
+        self.next_rows[page] += 1
+        self.help[key] = ctk.CTkLabel(self.pages[page], text="", wraplength=280, justify="left",
+                                      anchor="w", text_color=("#4a5768", "#b8c5d4"))
+        self.help[key].grid(row=row, column=0, columnspan=3, sticky="ew", pady=(0, 5))
+
     def pick_color(self, variable):
         _, value = colorchooser.askcolor(variable.get(), parent=self.tabs)
         if value:
@@ -215,10 +235,18 @@ class Form:
         if path:
             variable.set(path)
 
-    def on_change(self, *_):
-        if not self.updating:
+    def on_change(self, field):
+        if self.updating:
+            return
+        if field == "format":
+            self.updating = True
+            try:
+                self.sync_codecs()
+            finally:
+                self.updating = False
+        if field in AVAILABILITY_FIELDS:
             self.availability()
-            self.changed()
+        self.changed(field)
 
     def availability(self):
         container = self.variables["format"].get()
@@ -227,23 +255,62 @@ class Form:
         timing = self.variables["timing"].get()
         animation = container in ANIMATIONS
         h26x = codec in {"H.264", "H.265"}
+        bitrate = bool(self.variables["bitrate"].get()) and not animation
+        hardware = h26x and self.variables["hardware"].get()
+        audio = not animation and not self.variables["audio_remove"].get()
         active = {
             "width": resolution == "Custom", "height": resolution == "Custom",
             "custom_aspect": self.variables["aspect"].get() == "Custom",
-            "frame_delay": timing == "Frame delay", "total_duration": timing == "Target duration",
-            "preset": h26x, "crf": h26x or codec in {"VP8", "VP9"}, "bitrate": not animation,
-            "quality": codec in {"WebP", "MPEG-4", "Motion JPEG"},
-            "compression": animation, "pixel_format": container != "gif", "loop_mode": animation,
+            **{field: timing == mode for mode, field in TIMING_FIELDS.items()},
+            **encoding_controls(container, codec, bitrate),
+            "pixel_format": container != "gif", "loop_mode": animation,
             "loop_count": animation and self.variables["loop_mode"].get() == "Finite",
             "palette": container == "gif", "dither": container == "gif",
-            "transparency": animation, "hardware": h26x,
+            "transparency": animation, "hardware": h26x, "audio_remove": not animation,
         }
+        for key in ("audio", "narration"):
+            active[key] = audio
+            active[f"{key}_muted"] = audio and bool(self.variables[key].get())
+            options_enabled = active[f"{key}_muted"] and not self.variables[f"{key}_muted"].get()
+            for suffix in ("offset", "volume", "start", "end", "loop", "fade_in", "fade_out"):
+                active[f"{key}_{suffix}"] = options_enabled
         for key, enabled in active.items():
-            self.widgets[key].configure(state="normal" if enabled else "disabled")
+            if self.field_states.get(key) != enabled:
+                state = "normal" if enabled else "disabled"
+                self.widgets[key].configure(state=state)
+                if key in {"audio", "narration"}:
+                    self.browse[key].configure(state=state)
+                self.field_states[key] = enabled
+        notes = {
+            "timing": "Image overrides take priority over segment timing and this base setting. "
+                      "Repetitions and export speed affect duration. Encoded FPS rounds frame boundaries.",
+            "audio": ("This format exports silently. Your track settings are saved." if animation else
+                      "Music and narration use the video timeline. Clear a path to remove its track."),
+            "preset": ("Software fallback uses this preset. AMF speed follows the resource mode."
+                       if hardware else "Faster presets save encoding time. Slower presets can use fewer bits."
+                       if h26x else "This codec uses a fixed encoder speed preset."),
+            "crf": ("Target bitrate takes priority." if bitrate else
+                    "0–51 effective. AMF uses this as its fixed quantizer. Lower preserves more detail."
+                    if hardware else "0–51 effective. Lower preserves more detail." if h26x else
+                    "0–63. Lower preserves more detail." if active["crf"] else "This codec does not use CRF."),
+            "bitrate": ("Target video data rate. File size also depends on audio and container overhead."
+                        if not animation else "Animation size depends on the images and animation settings."),
+            "quality": ("Higher values retain more detail and can increase file size."
+                        if active["quality"] else "The active encoder or bitrate controls quality."),
+            "compression": {"webp": "0–6 effective. Higher levels spend more time compressing each frame.",
+                            "apng": "0–9. Higher levels compress more slowly with the same image quality.",
+                            "gif": "Values 2–9 enable GIF frame optimization. Values 0–1 disable it."
+                            }.get(container, "The video encoder handles compression."),
+        }
+        for key, note in notes.items():
+            if self.notes.get(key) != note:
+                self.help[key].configure(text=note)
+                self.notes[key] = note
 
     def sync_codecs(self):
         options = list(CODECS[self.variables["format"].get()])
-        self.codecs.configure(values=options)
+        if self.codecs.cget("values") != options:
+            self.codecs.configure(values=options)
         if self.variables["codec"].get() not in options:
             self.variables["codec"].set(options[0])
 
@@ -254,7 +321,8 @@ class Form:
         self.updating = True
         try:
             for key, value in asdict(settings).items():
-                self.variables[key].set(value)
+                if self.variables[key].get() != value:
+                    self.variables[key].set(value)
             self.sync_codecs()
         finally:
             self.updating = False

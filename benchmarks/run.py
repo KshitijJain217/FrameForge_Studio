@@ -17,7 +17,7 @@ import psutil
 from frameforge.encoder import Control, execute, export, stream_frames
 from frameforge.ffmpeg import capture, probe, tool_pair
 from frameforge.media import Source
-from frameforge.model import Settings
+from frameforge.model import AUTO_MODE, Settings
 
 
 SINK = """import sys
@@ -132,7 +132,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--counts", nargs="+", type=int, default=[100, 300, 1000, 2000, 3000])
     parser.add_argument("--size", nargs=2, type=int, default=[1920, 1080])
-    parser.add_argument("--mode", choices=["Eco", "Balanced", "Performance"], default="Balanced")
+    parser.add_argument("--mode", choices=["Eco", "Balanced", "Performance", AUTO_MODE], default="Balanced")
     parser.add_argument("--ffmpeg", default="")
     parser.add_argument("--stream-only", action="store_true",
                         help="Measure frame streaming to a Python sink, without media encoding.")

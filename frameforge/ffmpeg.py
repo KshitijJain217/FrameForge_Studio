@@ -1,6 +1,6 @@
 """FFmpeg detection, command construction and media checks."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 import json
 import os
@@ -11,7 +11,7 @@ import struct
 import subprocess
 import sys
 
-from .model import ANIMATIONS, CODECS, rate
+from .model import ANIMATIONS, BASE, CODECS, ENCODING_PRESETS, integer, rate
 
 WINDOW_FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
@@ -24,10 +24,13 @@ class Tools:
 
 def tool_pair(manual=""):
     suffix = ".exe" if os.name == "nt" else ""
-    project = Path(sys.executable).parent if getattr(sys, "frozen", False) else (
-        Path(__file__).resolve().parents[1])
+    frozen = getattr(sys, "frozen", False)
+    project = Path(sys.executable).parent if frozen else Path(__file__).resolve().parents[1]
+    locations = [project, project / "bin", project / "ffmpeg" / "bin"]
+    if frozen:
+        locations.append(Path(sys._MEIPASS) / "bin")
     candidates = [folder / f"ffmpeg{suffix}"
-                  for folder in (project, project / "bin", project / "ffmpeg" / "bin")]
+                  for folder in locations]
     if manual:
         selected = Path(manual).expanduser()
         candidates.insert(0, selected / f"ffmpeg{suffix}" if selected.is_dir() else selected)
@@ -122,11 +125,40 @@ def audio_arguments(settings, path, duration, pretrimmed=False, available_durati
     return args, ["-map", "1:a:0", "-af", ",".join(filters), "-c:a", codec]
 
 
+def encoder_settings(settings, encoder):
+    if encoder == CODECS[settings.format][settings.codec] or settings.format in ANIMATIONS:
+        return settings
+    updates = {}
+    if encoder in {"libx264", "libx265"} and settings.preset not in ENCODING_PRESETS:
+        updates["preset"] = BASE.preset
+    if not settings.bitrate:
+        if encoder in {"libx264", "libx265", "libvpx", "libvpx-vp9", "h264_amf", "hevc_amf"}:
+            field, limit = "crf", 63
+        else:
+            field, limit = "quality", 100
+        try:
+            integer(getattr(settings, field), field, 0, limit)
+        except ValueError:
+            updates[field] = getattr(BASE, field)
+    return replace(settings, **updates) if updates else settings
+
+
 def output_command(tools, settings, dimensions, output, encoder, duration, *,
                    palette=None, audio=None, pretrimmed=False, metadata=None,
-                   available_audio=None):
+                   available_audio=None, tracks=()):
+    settings = encoder_settings(settings, encoder)
     command = base_command(tools, settings) + input_pipe(settings, dimensions)
-    audio_in, audio_out = audio_arguments(settings, audio, duration, pretrimmed, available_audio)
+    if tracks and settings.format not in ANIMATIONS:
+        from .audio import mix_arguments
+
+        audio_in, audio_out = mix_arguments(tracks, duration)
+        if audio_out:
+            codec = {"webm": "libopus", "avi": "pcm_s16le"}.get(settings.format, "aac")
+            audio_out += ["-c:a", codec]
+            if settings.format != "avi":
+                audio_out += ["-b:a", "128k"]
+    else:
+        audio_in, audio_out = audio_arguments(settings, audio, duration, pretrimmed, available_audio)
     pixel = settings.pixel_format if settings.pixel_format != "Auto" else "yuv420p"
     if palette is not None:
         command += ["-i", str(palette), "-filter_complex",
@@ -195,11 +227,11 @@ def output_command(tools, settings, dimensions, output, encoder, duration, *,
     return command + [str(output)]
 
 
-def probe(tools, path, count_frames=False):
+def probe(tools, path, count_frames=False, timeout=300):
     options = ["-count_frames"] if count_frames else []
     return json.loads(capture([tools.ffprobe, "-v", "error", *options, "-show_streams",
                                "-show_format", "-of", "json", "-protocol_whitelist",
-                               "file,pipe", str(path)], timeout=300))
+                               "file,pipe", str(path)], timeout=timeout))
 
 
 def webp_structure(path):

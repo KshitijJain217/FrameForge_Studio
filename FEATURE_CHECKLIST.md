@@ -4,6 +4,16 @@ Source is REQUIREMENTS.md. Each identifier corresponds to a specification line o
 
 Status vocabulary includes Not started, In progress, Implemented, Partial, Tested and verified, Failed, Blocked and Requires local Windows testing.
 
+## Nested folder and standalone update
+
+| Area | Implementation | Verification |
+| --- | --- | --- |
+| Recursive import | Saved recursion control, background scans, progress, cancellation, duplicate and cycle handling | `tests/test_hierarchy.py` and `tests/test_gui.py` |
+| Nested folder management | Preserved ancestors, natural ordering, branch controls and Undo/Redo | `tests/test_hierarchy.py` and `tests/test_gui.py` |
+| Timing and export | Same active image sequence for preview, estimator and exported media | Decoded MP4, GIF and animated WebP in `tests/test_hierarchy.py` |
+| Large sequences | Lightweight references and lazy folder tree disclosure | `benchmarks/hierarchy.py` and TEST_REPORT.md |
+| Standalone Windows build | PyInstaller one-directory distribution with optional matching local FFmpeg pair | Build and smoke-test details in TEST_REPORT.md |
+
 
 ## 1. Target hardware and environment
 
@@ -567,7 +577,17 @@ Status vocabulary includes Not started, In progress, Implemented, Partial, Teste
 | FF-26-14 | Create a Git checkpoint where available. (line 810) | Blocked | Blocked | AGENTS.md, REQUIREMENTS.md, PROGRESS.md, FEATURE_CHECKLIST.md. The local folder has no Git repository. |
 | FF-26-15 | Verify local directory access before beginning. Do not modify files outside the project directory without my explicit permission. (line 843) | Implemented | Mixed | AGENTS.md, REQUIREMENTS.md, PROGRESS.md, FEATURE_CHECKLIST.md. Git checkpoint requires an initialized repository. |
 
-## Open acceptance items
+## Sequence, audio and resources upgrade
+
+| Area | Behavior | Evidence |
+| --- | --- | --- |
+| Timing controls | Selected/all overrides, undo, mode-specific inputs, independent encoded FPS, preview speed, presets and live estimates | `test_gui.py`, `test_upgrade.py` |
+| Timeline | Stable ranges, split, merge, reorder, duplicate, reverse, segment timing and finite repeats | `test_upgrade.py` decoded the boundaries of the 450- and 600-second MP4s |
+| Audio | Two tracks with offsets, trim, looping, gain, fades, silence and source protection | `test_upgrade.py` probed and decoded MP4, AVI and WebM mixes |
+| Audition and beat analysis | Seek-aware Windows audition, cancellable offline beat suggestions, undoable application | Audition WAV, Windows playback API and beat detection tests. Physical speaker output was outside the automated check |
+| Resources | Auto limits, bounded timing work, single-operation list refresh, staging ownership and cleanup | Resource and cleanup tests, media and editor benchmarks in TEST_REPORT.md |
+
+## Historical acceptance items
 
 - End-to-end format exports, real audio, GIF loop verification and FFprobe results require a full local FFmpeg distribution.
 - The complete UI walkthrough, drag and drop, and Windows standalone build require the missing desktop dependencies.

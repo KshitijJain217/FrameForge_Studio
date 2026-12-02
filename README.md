@@ -34,23 +34,31 @@ For an offline installation, download the Python wheels for the target Python an
 
 ### Assemble a sequence
 
-- Add images, import a folder, or drop paths onto the queue. Toggle **Include subfolders** for a recursive scan.
-- Imports skip repeated paths and byte-identical files. The status bar shows how many duplicates were skipped.
-- Choose natural filename order, alphabetical order, creation time, modification time or file size. Use **↑** and **↓** to reorder selected entries manually.
+- Add images, import a folder, or drop paths onto the queue. **Include subfolders** scans every accessible level and starts enabled. Turn it off to import only the selected folder's direct images. FrameForge remembers the setting.
+- New roots append in the order they were supplied. Within each root, FrameForge plays the folder's direct images in natural filename order, then finishes each naturally sorted child branch in turn. A parent can contain only subfolders. This order comes from the file and folder names.
+- Imports skip repeated paths and byte-identical files within the same source folder. Identical frames in different folders stay in each group's sequence. The status bar shows how many duplicates were skipped.
+- **Cancel scan** discards the current import. The status bar reports the number of folders, images and skipped entries during a scan.
+- Open **Folders** to see the tree. A count like `3/20` means 3 direct images and 20 in the entire branch. Select a folder to show its original path and select the branch's images. Expanding or collapsing a branch only changes the display.
+- In **Folders**, use **Up** or **Down** to move whole branches, or sort roots and the selected folder's children by import order, natural name or alphabetical name. Disabling a folder excludes its entire branch from playback and export while remembering each child's state. Rename changes the display label. Remove drops the queue references and leaves the source files on disk. Use **Undo** and **Redo** for these edits.
+- In **Image queue**, sort within each group by natural filename, alphabetical filename, date or size. Use **↑** and **↓** for manual image order. Choose **Global filename** and click **Sort** to deliberately interleave filenames across folders. Switching between **Image queue** and **Folders** leaves playback order intact.
 - Select a row to inspect it. Use the position slider or previous and next buttons to navigate. **Play** follows the selected export timing while adapting preview updates to the interface's display rate.
-- Use **Duration** with selected rows to override the timing of individual images. Leave the field empty to restore the common timing.
+- Open **Selected Image Duration Override** to see the selected values and counts. Apply a value to the selected rows or the whole queue. Clear the value to use segment or base timing. Undo restores the previous values in one step.
+- Use **Timeline** to select or edit contiguous ranges, move segments, split before an image, merge adjoining ranges, reverse a range, or duplicate images by reference. Set **Total plays** to include the first play. For 300 images, select 151–300 and set two plays for a 450-image sequence or three plays for 600 images.
+- The timeline slider seeks through encoded frames. **Go to time/frame** accepts seconds or a frame such as `#151`. **Preview Speed** changes preview playback alone. Use **Undo** and **Redo** in Timeline or Ctrl+Z and Ctrl+Y while the list has focus.
 
 ### Choose timing and output
 
 - **Image rate** controls how fast the source sequence advances. **Encoded frames per second** determines the sampling rate of the output. At 30 images per second and 30 FPS, 3,000 images produce 100 seconds.
-- Enter fractional values such as `23.976` or ratios such as `24000/1001`. Use **Frame delay** for slideshows or **Target duration** to divide a duration across the sequence. Individual image overrides and the playback multiplier can change the result.
+- Enter fractional values such as `23.976` or ratios such as `24000/1001`. Use **Frame delay** for slideshows or **Target duration** to divide a duration across the sequence. Per-image overrides take priority over segment values, then the base timing. The live estimate includes encoded frames, image occurrences and any frame drops.
+- Segment repeats expand before global sampling, reverse, ping-pong and global repeats. The export speed scales each delay before cumulative frame rounding. Target duration divides across the resulting image occurrences, and overrides replace their allocated delays. Animation loop settings control replays of the completed file.
 - If a selected rate leaves some images with no encoded frame, raise output FPS, slow down the source sequence, or explicitly allow dropped frames. **Keep every Nth image** is a separate source-sampling option.
 - Choose the output container, codec, canvas and destination. **Original** uses the first displayed readable frame's dimensions as the common canvas. A selected aspect ratio keeps the canvas height and sets its width. Common video codecs use aligned dimensions.
 - **Fit** and **Letterbox** keep the entire source with padding. **Fill** scales and center-crops to fill the canvas, **Crop** center-crops at the original scale with padding as needed, and **Stretch** independently scales both axes.
 - GIF stores delays in centiseconds, and some viewers slow down very short delays. Use MP4 or animated WebP for long or high-frame-rate sequences. GIF loop counts represent extra repetitions and APNG/WebP loop counts represent total plays. GIF palette generation samples a downscaled, quantized copy of the sequence before the final encoding pass.
 - Set transitions, image adjustments, text and fades in **Effects**. Crossfades and slides fit within the current image's duration. Use longer display durations to make these effects visible. The watermark field adds rendered text only when filled in.
-- Add background audio in **Audio**. Trim values are in seconds. Looping a trimmed clip may create one compressed temporary audio file. The exported sound is padded or trimmed to the video duration.
-- Select **Eco** to limit encoding resources, **Balanced** for the default settings or **Performance** for more worker threads. Thread fields and process priority provide explicit overrides. AMD acceleration applies to H.264 or H.265 with a compatible build and driver.
+- Add background music and narration in **Audio**. Each track has its own trim, offset, volume, fades, loop and mute controls. Offsets start from the beginning of the video. Looping a trimmed track may create one temporary compressed clip. The stereo mix uses fixed track weights and a peak limiter, then matches the encoded video duration. GIF, WebP and APNG export silently.
+- **Audition mix from playhead** plays up to 15 seconds of the mix at 1× on Windows. **Suggest timing from music beats** analyzes up to the first three minutes of the trimmed clip and shows a proposed image duration before applying it as one undoable edit. Beat suggestions work best with a steady, distinct rhythm.
+- Select **Eco** to limit encoding resources, **Balanced** for the default settings or **Performance** for more worker threads. **Automatic Low Resource** chooses Eco or Balanced from available memory, CPU and destination space at the start of each attempt. Manual thread and priority settings still apply. AMD acceleration applies to H.264 or H.265 with a compatible build and driver.
 
 ### Export, batch and presets
 
@@ -67,7 +75,7 @@ For an offline installation, download the Python wheels for the target Python an
 | Startup reports a missing module | Install the requirements in the same interpreter used to launch the app. |
 | FFmpeg and FFprobe missing | Check `ffmpeg -version` and `ffprobe -version`, or put both files from one build in `bin`. A browser-bundled FFmpeg may have only recording codecs. |
 | Failed encoding or unsupported codec | Inspect the job details and diagnostic log. Try the software H.264 preset or a build with the requested encoder. |
-| Corrupt image | Remove it from the queue or enable **Skip unreadable images** before exporting. |
+| Corrupt image | Open **Batch Export** and choose **Retry skipping unreadable images** for the failed job. To keep every image, repair or replace the named file and retry. |
 | Memory or storage warning | Close memory-heavy applications, switch to Eco, use a smaller canvas, or select a destination with more free space. |
 | Export is slower than expected | Disable motion and transitions, reduce resolution, or choose a faster preset. GIF reprocesses frames for its palette and final encode. |
 | Existing file prompt | Pick a different name or explicitly confirm replacement. Outputs are verified while staged. |
@@ -79,21 +87,28 @@ For an offline installation, download the Python wheels for the target Python an
 .\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
 .\.venv\Scripts\python.exe -m pytest -q -rs
 .\.venv\Scripts\python.exe -m benchmarks.run --counts 100 300 1000 2000 3000 5000 --decode
+.\.venv\Scripts\python.exe -m benchmarks.editor --count 10000 --export 300
+.\.venv\Scripts\python.exe -m benchmarks.hierarchy
 ```
 
 The benchmark generates JPEG fixtures and removes them with the working directory when it exits normally. Add `--ffmpeg "C:\path\to\ffmpeg.exe"` for a non-PATH installation. Add `--stream-only` to measure Pillow and the real subprocess pipe without an encoder. The local results and system constraints are in [TEST_REPORT.md](TEST_REPORT.md).
 
+The hierarchy benchmark measures recursive discovery, folder indexing, sorting and desktop responsiveness on up to 25,000 synthetic PNGs. It also encodes and decodes a 9,000-image target-duration MP4.
+
 ## Build a portable Windows distribution
 
-Install development dependencies, then run `build.bat`. The expected folder is `dist\FrameForge Studio`; distribute its complete contents. FFmpeg is an external dependency. Place a compatible binary pair in the distribution's `bin` directory for private offline use, or document how to install it separately. Review [THIRD_PARTY.md](THIRD_PARTY.md) if redistributing binaries.
+Install the development requirements into the project virtual environment. Check that `.venv\Scripts\python.exe -m PyInstaller --version` works, then run `.\build.bat` from the project directory. The script uses that interpreter automatically when present.
+
+Double-click `Start_FrameForge_Studio.cmd` in the project root, or open `dist\FrameForge Studio\FrameForge Studio.exe` directly. Keep the executable and its sibling `_internal` folder together so Windows can load the bundled Python DLL. With the default build, use **Resources** to select an installed FFmpeg pair, put the pair on PATH, or add a `bin` directory next to the executable.
+
+For a private offline build, put a matching Windows pair of `ffmpeg.exe` and `ffprobe.exe` in the project's `bin` directory and run `.\build.bat --with-local-ffmpeg`. The executable finds the bundled tools regardless of its working directory. Review the exact build's notices and source obligations before distributing FFmpeg. [THIRD_PARTY.md](THIRD_PARTY.md)
 
 ## Known limitations
 
 - A single source image is limited to 48 million pixels to avoid large decode spikes. The queue has no fixed image-count limit. Animated input images supply their first frame.
-- Preview is a visual sequence and composition check. Audio, fades, motion and transitions are evaluated during rendering. Preview timing can skip display updates on slow hardware.
+- Preview renders the effects on a smaller canvas and may skip display updates under load. Live timing assumes the queued images are readable. Skipping corrupt images during export can change the final duration.
 - Metadata preservation covers recognized descriptive tags from the first source when the output container supports them. Per-image EXIF profiles, profiles for mixed-color spaces and arbitrary animation metadata are outside the current implementation.
 - For audio formats that omit duration metadata, the fade-out is scheduled against the configured export window. GIF file size depends on image content and is difficult to predict before encoding.
-- Forced termination can leave incomplete staging data. Recovery across hard crashes, richer media previews, and encoder-specific presets are possible future additions.
-- Full format exports, drag and drop, hardware encoding, measured encoder RAM, responsiveness with other applications open, and the packaged executable require a local verification pass with the missing dependencies.
+- Interrupted encodes restart from the beginning. Startup can clear recognized, app-owned staging that has aged for at least one day and has no live owner. See TEST_REPORT.md for current verification and remaining acceptance checks.
 
 [Architecture](ARCHITECTURE.md) · [Requirements](REQUIREMENTS.md) · [Feature checklist](FEATURE_CHECKLIST.md)

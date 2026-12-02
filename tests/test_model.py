@@ -9,6 +9,7 @@ from frameforge.config import Config, write_json
 from frameforge.media import Source, discover, move_selection, sort_sources
 from frameforge.model import (PRESETS, Settings, check_destination, estimate,
                               rate, sequence_indices, timeline, valid_name, warnings_for)
+from frameforge.sequence import segment_ranges, sort_queue
 
 
 def sources(count):
@@ -30,6 +31,36 @@ def test_discovery_natural_sort_recursion_and_duplicates(tmp_path):
     ]
     assert len(discover([tmp_path])[0]) == 2
     assert len(discover([tmp_path / "notes.txt"])[2]) == 1
+
+
+def test_grouped_import_preserves_folders_with_shared_names_and_contents(tmp_path):
+    first, second = tmp_path / "Folder A", tmp_path / "Folder B"
+    nested = second / "Chapter 2"
+    first.mkdir()
+    nested.mkdir(parents=True)
+    early, late = "00000002.webp", "00000010.webp"
+    for folder, ending in ((first, b"A"), (second, b"B"), (nested, b"C")):
+        (folder / early).write_bytes(b"shared frame")
+        (folder / late).write_bytes(ending)
+    (second / "copy.webp").write_bytes(b"shared frame")
+
+    items, duplicates, errors = discover([second, first, second / early], True, group_by_folder=True)
+    assert not errors and duplicates == 2
+    ordered_folders = (second, nested, first)
+    assert [item.path for item in items] == [folder / name for folder in ordered_folders for name in (early, late)]
+    assert [(segment.label, start, end) for segment, start, end in segment_ranges(items)] == [
+        ("Folder B", 0, 2), ("Chapter 2", 2, 4), ("Folder A", 4, 6),
+    ]
+    assert [item.path for item in sort_queue(items, "Natural filename", True)] == [
+        folder / name for folder in ordered_folders for name in (late, early)
+    ]
+    scattered = [first / late, second / early, first / early, second / late]
+    items, duplicates, errors = discover(scattered, group_by_folder=True)
+    assert not errors and duplicates == 0
+    assert [item.path for item in sort_queue(items, "Natural filename", False)] == [
+        folder / name for folder in (first, second) for name in (early, late)
+    ]
+    assert discover([first], existing=items, group_by_folder=True) == ([], 2, [])
 
 
 def test_sequence_and_non_contiguous_moves():

@@ -16,16 +16,12 @@ def read_image(path, settings, preview_size=None):
     try:
         with Image.open(path) as opened:
             if opened.width * opened.height > Image.MAX_IMAGE_PIXELS:
-                raise InvalidImage(f"{path.name}: image exceeds the safe single-image pixel limit.")
+                raise ValueError("image exceeds the safe single-image pixel limit.")
             if preview_size and not settings.crop:
                 opened.draft("RGB", preview_size)
-            oriented = ImageOps.exif_transpose(opened) if settings.exif else opened
-            try:
-                result = oriented.convert("RGBA" if settings.transparency else "RGB")
-            finally:
-                if oriented is not opened:
-                    oriented.close()
-            return result
+            if settings.exif:
+                ImageOps.exif_transpose(opened, in_place=True)
+            return opened.convert("RGBA" if settings.transparency else "RGB")
     except (OSError, ValueError, SyntaxError, UnidentifiedImageError,
             Image.DecompressionBombError) as error:
         raise InvalidImage(f"{path.name}: {error}") from error
@@ -61,30 +57,31 @@ def transform(image, settings):
 
 def render_source(source, settings, dimensions, preview=False):
     image = read_image(source.path, settings, dimensions if preview else None)
+    working = result = None
     try:
         working = transform(image, settings)
-        try:
+        if working.size == dimensions:
+            result = working
+        else:
             mode = "RGBA" if settings.transparency else "RGB"
             resample = Image.Resampling.BILINEAR if preview else Image.Resampling.LANCZOS
             if settings.resize == "Stretch":
-                return working.resize(dimensions, resample)
-            if settings.resize == "Fill":
-                return ImageOps.fit(working, dimensions, method=resample)
-            if settings.resize == "Crop":
-                return center_crop(working, dimensions, settings)
-            fitted = ImageOps.contain(working, dimensions, method=resample)
-            try:
-                canvas = new_canvas(mode, dimensions, settings)
-                point = ((canvas.width - fitted.width) // 2, (canvas.height - fitted.height) // 2)
-                canvas.paste(fitted, point)
-                return canvas
-            finally:
-                fitted.close()
-        finally:
-            if working is not image:
-                working.close()
+                result = working.resize(dimensions, resample)
+            elif settings.resize == "Fill":
+                result = ImageOps.fit(working, dimensions, method=resample)
+            elif settings.resize == "Crop":
+                result = center_crop(working, dimensions, settings)
+            else:
+                with ImageOps.contain(working, dimensions, method=resample) as fitted:
+                    result = new_canvas(mode, dimensions, settings)
+                    point = ((result.width - fitted.width) // 2, (result.height - fitted.height) // 2)
+                    result.paste(fitted, point)
+        return result
     finally:
-        image.close()
+        if working is not None and working is not image and working is not result:
+            working.close()
+        if image is not result:
+            image.close()
 
 
 def new_canvas(mode, dimensions, settings):
@@ -180,7 +177,7 @@ def draw_overlay(image, settings, timestamp, frame, scale=1):
         overlay.close()
 
 
-def animate(base, following, settings, position, length, frame, fps, total):
+def animate(base, following, settings, position, length, frame, fps, total, scale=1):
     motion = settings.motion
     ratio = position / max(1, length - 1)
     result = base
@@ -215,7 +212,7 @@ def animate(base, following, settings, position, length, frame, fps, total):
     if static_text:
         if result is base:
             result = base.copy()
-        draw_overlay(result, settings, frame / fps, frame + 1)
+        draw_overlay(result, settings, frame / fps, frame + 1, scale)
     opacity = 1.0
     if float(settings.fade_in):
         opacity = min(opacity, frame / (fps * float(settings.fade_in)))

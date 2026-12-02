@@ -3,7 +3,6 @@
 from collections import deque
 from dataclasses import dataclass, replace
 import logging
-import math
 import os
 from pathlib import Path
 import subprocess
@@ -11,10 +10,12 @@ import tempfile
 import threading
 import time
 
-from .ffmpeg import (WINDOW_FLAGS, base_command, encoder_candidates, encoders,
-                     output_command, palette_command, probe, verify)
-from .model import ANIMATIONS, CODECS, check_destination, estimate, rate, sequence_order, timeline
-from .resources import MIB, sample, set_priority
+from .ffmpeg import (WINDOW_FLAGS, encoder_candidates, encoders, output_command,
+                     palette_command, verify)
+from .audio import estimated_audio_kbps, prepare_tracks, protect_audio
+from .model import ANIMATIONS, CODECS, TimingPlan, check_destination
+from .resources import MIB, resource_profile, sample, set_priority
+from .staging import process_identity, write_owner
 
 
 class Cancelled(RuntimeError):
@@ -49,6 +50,8 @@ class Control:
         self.event = threading.Event()
         self.lock = threading.Lock()
         self.process = None
+        self.staging = None
+        self.owner = None
 
     @property
     def pid(self):
@@ -70,6 +73,11 @@ class Control:
             self.process = process
             if self.event.is_set():
                 terminate(process)
+            if self.staging:
+                try:
+                    write_owner(self.staging, self.owner, process_identity(process.pid))
+                except OSError:
+                    logging.debug("Unable to record staging subprocess", exc_info=True)
 
     def detach(self, process):
         with self.lock:
@@ -161,6 +169,8 @@ class Reporter:
         self.last_update = 0
         self.last_resource_check = 0
         self.low_memory = False
+        self.context = ""
+        self.encoder_detail = ""
 
     def __call__(self, stage, fraction=0, images=0, total=0, state=None,
                  detail="", force=False, working_file=None):
@@ -178,6 +188,7 @@ class Reporter:
         self.last_update = now
         if self.low_memory:
             detail = f"Low available memory. {detail}".strip()
+        detail = " ".join(part for part in (self.context, self.encoder_detail, detail) if part)
         state = state or {}
         size = state.get("total_size", "")
         bytes_written = int(size) if size.isdecimal() else 0
@@ -191,54 +202,57 @@ class Reporter:
                                detail))
 
 
-def prepare_sources(sources, settings, control, report):
+def prepare_sources(sources, settings, control, report, *, with_plan=False):
     from .images import InvalidImage, read_image, source_dimensions
 
     skipped = []
     if settings.skip_invalid:
-        valid = []
+        valid, checked = [], {}
         for index, item in enumerate(sources, 1):
             control.check()
-            try:
-                image = read_image(item.path, settings)
-                image.close()
+            if item.path not in checked:
+                try:
+                    read_image(item.path, settings).close()
+                    checked[item.path] = None
+                except InvalidImage as error:
+                    checked[item.path] = str(error)
+                    skipped.append(str(error))
+                    logging.warning("Skipping source: %s", error)
+            if checked[item.path] is None:
                 valid.append(item)
-            except InvalidImage as error:
-                skipped.append(str(error))
-                logging.warning("Skipping source: %s", error)
             report("Checking images", 0, index, len(sources))
         sources = valid
     if not sources:
         raise ValueError("No readable source images remain.")
-    first = next((index for index, start, end in timeline(sources, settings)
-                  if end > start), None)
-    if first is None:
+    plan = TimingPlan(sources, settings)
+    if not plan.frames:
         raise ValueError("The selected timing produces no frames.")
+    first = plan.at_frame(0)[0]
     dimensions = settings.dimensions(source_dimensions(sources[first].path, settings.exif))
-    return sources, skipped, dimensions, first
+    prepared = sources, skipped, dimensions, first
+    return (*prepared, plan) if with_plan else prepared
 
 
 def stream_frames(pipe, state, settings, sources, dimensions, frames, stage,
-                  report, control, output, offset, weight):
+                  report, control, output, offset, weight, plan=None):
     from .images import animate, draw_overlay, render_source
 
-    positions = ((index, start, end) for index, start, end in timeline(sources, settings)
+    plan = plan if plan is not None else TimingPlan(sources, settings)
+    positions = ((number, index, start, end) for number, (index, start, end) in enumerate(plan)
                  if end > start)
-    fps = float(rate(settings.fps))
+    fps = float(plan.fps)
     current = following = None
     next_entry = next(positions, None)
-    completed = 0
     cached_index = None
     packed = None
     dynamic = bool(settings.motion != "None" or settings.transition != "None" or
                    settings.overlay_mode != "Text" or float(settings.fade_in)
                    or float(settings.fade_out))
-    forward, back = sequence_order(len(sources), settings)
-    total = (len(forward) + len(back)) * int(settings.repeat)
+    total = plan.count
     try:
         while next_entry is not None:
             control.check()
-            index, start, end = next_entry
+            completed, index, start, end = next_entry
             next_entry = next(positions, None)
             if current is None or cached_index != index:
                 if current is not None:
@@ -247,7 +261,7 @@ def stream_frames(pipe, state, settings, sources, dimensions, frames, stage,
                 cached_index = index
                 packed = None
             if settings.transition != "None" and next_entry is not None and end - start > 1:
-                following = render_source(sources[next_entry[0]], settings, dimensions)
+                following = render_source(sources[next_entry[1]], settings, dimensions)
             if not dynamic and packed is None:
                 draw_overlay(current, settings, 0, 0)
                 packed = current.tobytes()
@@ -265,12 +279,11 @@ def stream_frames(pipe, state, settings, sources, dimensions, frames, stage,
                     pipe.write(packed)
                 report(stage, offset + weight * (frame + 1) / frames,
                        completed, total, state, working_file=output)
-            completed += 1
             if following is not None:
                 current.close()
                 current, following = following, None
-                cached_index = next_entry[0]
-        report(stage, offset + weight, completed, total, state, working_file=output, force=True)
+                cached_index = next_entry[1]
+        report(stage, offset + weight, total, total, state, working_file=output, force=True)
     finally:
         if current is not None:
             current.close()
@@ -290,71 +303,54 @@ def export(tools, sources, settings, destination, *, control=None, progress=None
     if not sources:
         raise ValueError("Import at least one image.")
     check_destination(sources, output)
+    protect_audio(settings, output)
     if output.exists() and not overwrite:
         raise FileExistsError(f"Output already exists: {output.name}")
     if settings.format not in ANIMATIONS:
         settings = replace(settings, transparency=False)
     report = Reporter(progress or (lambda _: None), control, output.parent, start)
+    usage = sample(output.parent)
+    settings, report.context = resource_profile(settings, usage)
     report("Preparing export", force=True)
     control.check()
-    usable, skipped, dimensions, first = prepare_sources(sources, settings, control, report)
-    frames, drops = estimate(usable, settings)
-    if drops and not settings.allow_drops:
+    usable, skipped, dimensions, first, plan = prepare_sources(sources, settings, control, report,
+                                                               with_plan=True)
+    frames = plan.frames
+    if not settings.allow_drops and plan.count_drops(control.check):
         raise ValueError("These settings drop source images. Increase output FPS, lower image rate, "
                          "or explicitly allow dropped frames.")
-    duration = frames / float(rate(settings.fps))
-    if settings.bitrate:
-        estimate_bytes = duration * int(settings.bitrate) * 125
-        if estimate_bytes + 32 * MIB > sample(output.parent).disk:
+    duration = frames / float(plan.fps)
+    summary = f"{duration:.3f}s, {frames:,} frames, {plan.count:,} image occurrences."
+    report.context = f"{report.context} {summary}".strip()
+    report("Timing resolved", total=plan.count, force=True)
+    reserve = 0
+    if settings.bitrate and settings.format not in ANIMATIONS:
+        estimate_bytes = duration * (int(settings.bitrate) + estimated_audio_kbps(settings)) * 125
+        # MP4/MOV fast-start can need extra temporary working space.
+        reserve = estimate_bytes * (2 if settings.format in {"mp4", "mov"} else 1)
+        if reserve + 32 * MIB > usage.disk:
             raise OSError("Available storage is below the target bitrate size estimate.")
-
-    audio = None
-    available_audio = None
-    if settings.audio and not settings.audio_remove and settings.format not in ANIMATIONS:
-        audio = Path(settings.audio).expanduser().absolute()
-        if output.exists() and audio.is_file() and audio.samefile(output):
-            raise ValueError("The destination is the background audio source.")
-        if not audio.is_file():
-            raise ValueError("Choose a readable file containing an audio stream.")
-        audio_info = probe(tools, audio)
-        audio_stream = next((item for item in audio_info.get("streams", [])
-                             if item.get("codec_type") == "audio"), None)
-        if audio_stream is None:
-            raise ValueError("Choose a readable file containing an audio stream.")
-        for reported in (audio_stream.get("duration"), audio_info.get("format", {}).get("duration")):
-            try:
-                seconds = float(reported)
-            except (ValueError, TypeError):
-                continue
-            if math.isfinite(seconds) and seconds > 0:
-                available_audio = seconds - float(settings.audio_start)
-                if available_audio <= 0:
-                    raise ValueError("Audio trim start must be before the end of the source.")
-                break
     available = encoders(tools.ffmpeg, Path(tools.ffmpeg).stat().st_mtime_ns)
     candidates = encoder_candidates(settings, available)
     metadata = source_tags(usable[first].path) if settings.preserve_metadata else None
     with tempfile.TemporaryDirectory(prefix=".frameforge-", dir=output.parent) as directory:
         working = Path(directory)
+        control.staging, control.owner = working, process_identity()
+        write_owner(working, control.owner)
         temporary = working / ("output." + settings.format)
         palette = None
-        pretrimmed = False
-        if audio and settings.audio_loop and (float(settings.audio_start) or settings.audio_end):
-            clip = working / "loop.mka"
-            command = base_command(tools, settings)
-            command += ["-ss", settings.audio_start, "-protocol_whitelist", "file,pipe",
-                        "-i", str(audio), "-map", "0:a:0"]
-            if settings.audio_end:
-                command += ["-t", str(float(settings.audio_end) - float(settings.audio_start))]
-            command += ["-c:a", "flac", str(clip)]
+        def prepare_audio(command):
             report("Preparing audio", force=True)
             execute(command, settings, control)
-            audio, pretrimmed = clip, True
+
+        tracks = prepare_tracks(tools, settings, working, prepare_audio, duration)
+        if reserve and reserve + 32 * MIB > sample(output.parent).disk:
+            raise OSError("Free more destination space for the video and prepared audio clips.")
 
         def feed(path, stage, offset, weight):
             return lambda pipe, state: stream_frames(
                 pipe, state, settings, usable, dimensions, frames, stage,
-                report, control, path, offset, weight)
+                report, control, path, offset, weight, plan)
 
         if settings.format == "gif":
             palette = working / "palette.png"
@@ -364,13 +360,18 @@ def export(tools, sources, settings, destination, *, control=None, progress=None
         offset = 0.48 if palette else 0.0
         detail = ""
         if candidates[0] != CODECS[settings.format][settings.codec] and settings.format != "webp":
-            detail = f"Using compatible encoder {candidates[0]}."
+            detail = f"Requested {settings.codec}."
         for attempt, encoder in enumerate(candidates):
-            report("Encoding", offset, detail=detail, force=True)
             try:
                 command = output_command(tools, settings, dimensions, temporary, encoder, duration,
-                                         palette=palette, audio=audio, pretrimmed=pretrimmed,
-                                         metadata=metadata, available_audio=available_audio)
+                                         palette=palette, tracks=tracks, metadata=metadata)
+                controls = {"-preset": "preset", "-crf": "CRF", "-b:v": "bitrate", "-q:v": "quality scale",
+                            "-qp_i": "QP", "-pix_fmt": "pixel format"}
+                applied = [f"{controls[flag]} {value}" for flag, value in zip(command, command[1:])
+                           if flag in controls]
+                encoder_info = f"{encoder} ({', '.join(applied)})" if applied else encoder
+                report.encoder_detail = f"{detail} Using {encoder_info}.".strip()
+                report("Encoding", offset, force=True)
                 execute(command, settings, control, feed(temporary, "Encoding", offset, 0.98 - offset))
                 break
             except (Cancelled, InvalidImage):
@@ -384,6 +385,9 @@ def export(tools, sources, settings, destination, *, control=None, progress=None
         report("Verifying output", 0.99, force=True)
         control.check()
         data = verify(tools, temporary, dimensions, frames)
+        if tracks and not any(stream.get("codec_type") == "audio" for stream in data.get("streams", ())):
+            raise RuntimeError("FFprobe could not verify the requested audio mix.")
         check_destination(sources, output)
+        protect_audio(settings, output)
         control.publish(temporary, output, overwrite)
     return Result(output, encoder, frames, duration, tuple(skipped), data)
